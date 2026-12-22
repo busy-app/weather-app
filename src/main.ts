@@ -13,13 +13,14 @@ import manifest from "./appmeta/manifest.json";
 import {
   fetchForecast,
   OfflineError,
+  RateLimitError,
   type CurrentWeather,
   type DayForecast,
   type ForecastHour,
 } from "./api.ts";
 import { buildGraph, HOURS, NO_GRAPH, type Graph } from "./graph.ts";
 import { daysScreen } from "./screens/days.ts";
-import { errorScreen, FAILED, OFFLINE, type ErrorText } from "./screens/error.ts";
+import { errorScreen, FAILED, OFFLINE, RATE_LIMITED, type ErrorText } from "./screens/error.ts";
 import { forecastScreen } from "./screens/forecast.ts";
 import { loadingScreen } from "./screens/loading.ts";
 import { weatherScreen } from "./screens/weather.ts";
@@ -84,6 +85,9 @@ let settleAttempts = 0;
 
 /** The interval and the hour rollover can both ask for a forecast; one at a time keeps an older reply from landing after a newer one. */
 let refreshing = false;
+
+/** The hour rollover can ask again well before the time the backend named in `Retry-After`. */
+let blockedUntil = 0;
 
 const frame = new Frame();
 
@@ -306,12 +310,23 @@ function wait(ms: number) {
 async function refreshAndPaint() {
   if (refreshing) return;
 
+  if (Date.now() < blockedUntil) {
+    updateHours(Date.now());
+    paintNow();
+    return;
+  }
+
   refreshing = true;
 
   try {
     await refresh();
   } catch (err) {
     report(err);
+
+    if (err instanceof RateLimitError) {
+      blockedUntil = Date.now() + err.retryAfterMs;
+    }
+
     // The graph still slides on to the current hour with the readings already fetched.
     updateHours(Date.now());
   } finally {
@@ -399,6 +414,8 @@ async function failure(err: unknown): Promise<Phase> {
 
   joining = false;
 
+  if (err instanceof RateLimitError) return { screen: "error", text: RATE_LIMITED };
+
   return { screen: "error", text: err instanceof OfflineError ? OFFLINE : FAILED };
 }
 
@@ -429,6 +446,8 @@ async function firstForecast() {
       paintNow();
     }
 
+    let retryAfterMs = 0;
+
     try {
       await refresh();
       if (stopped) return;
@@ -440,6 +459,10 @@ async function firstForecast() {
       report(err);
       if (stopped) return;
 
+      if (err instanceof RateLimitError) {
+        retryAfterMs = err.retryAfterMs;
+      }
+
       phase = await failure(err);
       if (stopped) return;
 
@@ -449,7 +472,7 @@ async function firstForecast() {
     if (phase.screen === "loading") {
       await wait(JOINING_RETRY_MS);
     } else {
-      await wait(RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]!);
+      await wait(Math.max(RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]!, retryAfterMs));
       attempt++;
     }
   }
