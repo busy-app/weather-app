@@ -54,7 +54,31 @@ const HOURS_AHEAD = HOURS * 2;
 
 export const FORECAST_DAYS = 7;
 
+/** A longer delay would overflow the 32-bit timer and fire at once. */
+const RETRY_AFTER_MAX_MS = 24 * 60 * 60 * 1000;
+
 export class OfflineError extends Error {}
+
+export class RateLimitError extends Error {
+  /** 0 when the backend did not say how long to wait. */
+  readonly retryAfterMs: number;
+
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** The header holds either a number of seconds or an HTTP date. */
+function parseRetryAfter(value: string | null) {
+  if (value === null) return 0;
+
+  const text = value.trim();
+  const ms = /^\d+$/.test(text) ? Number(text) * 1000 : Date.parse(text) - Date.now();
+  if (Number.isNaN(ms)) return 0;
+
+  return Math.min(Math.max(ms, 0), RETRY_AFTER_MAX_MS);
+}
 
 async function get<T>(path: string) {
   let res: Response;
@@ -72,7 +96,13 @@ async function get<T>(path: string) {
       // A body that is not JSON still leaves the status to report.
     }
 
-    throw new Error(`weather api: HTTP ${res.status}${detail ? ` — ${detail}` : ""}`);
+    const message = `weather api: HTTP ${res.status}${detail ? ` — ${detail}` : ""}`;
+
+    if (res.status === 429) {
+      throw new RateLimitError(message, parseRetryAfter(res.headers.get("retry-after")));
+    }
+
+    throw new Error(message);
   }
 
   return (await res.json()) as T;

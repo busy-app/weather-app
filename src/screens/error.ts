@@ -24,6 +24,9 @@ export const OFFLINE: ErrorText = ["No internet,", "cannot load app"];
 /** The backend answered, but not with a forecast. */
 export const FAILED: ErrorText = ["App failed to load,", "restart app"];
 
+/** The backend turned the request down for now; the app asks again by itself. */
+export const RATE_LIMITED: ErrorText = ["Server is busy,", "will retry soon"];
+
 export function errorScreen(frame: Frame, text: ErrorText) {
   // Both lines are placed by the cap height, so a line without capitals sits where one with them would.
   const cap = capBox("small");
